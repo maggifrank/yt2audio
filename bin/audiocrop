@@ -141,7 +141,11 @@ fi
 awk -v g="$GAIN" 'BEGIN { exit !(g != 0) }' && FILTERS+=("volume=${GAIN}dB")
 gt "$FADE_IN" 0  && FILTERS+=("afade=t=in:st=0:d=${FADE_IN}")
 gt "$FADE_OUT" 0 && FILTERS+=("afade=t=out:st=$(calc "$LEN - $FADE_OUT"):d=${FADE_OUT}")
-FILTERS+=("alimiter=limit=0.891:level=0")   # -1 dBFS ceiling, no auto-leveling
+LIMITER="alimiter=limit=0.891:level=0"      # -1 dBFS ceiling, no auto-leveling
+# the limiter looks 5 ms ahead, which would shift the clip by 5 ms and drop its last 5 ms;
+# latency=1 compensates for that (ffmpeg 5.1 and newer)
+case "$(ffmpeg -hide_banner -h filter=alimiter 2>/dev/null)" in *latency*) LIMITER="$LIMITER:latency=1" ;; esac
+FILTERS+=("$LIMITER")
 AF="$(IFS=,; echo "${FILTERS[*]}")"
 
 # render to a temp file next to the output, then move into place

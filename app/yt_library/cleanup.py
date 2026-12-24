@@ -99,7 +99,9 @@ def run(cfg: Config) -> dict:
             if cfg.preview_dir.is_dir():
                 live = {r[0] for r in conn.execute("SELECT preview_file FROM jobs WHERE preview_file IS NOT NULL")}
                 for p in cfg.preview_dir.iterdir():
-                    if p.name not in live and time.time() - p.stat().st_mtime > cfg.preview_ttl:
+                    # the editor's WAV copies have the song's mtime; their atime is set on each use
+                    st = p.stat()
+                    if p.name not in live and time.time() - max(st.st_atime, st.st_mtime) > cfg.preview_ttl:
                         library.remove_quietly(p)
                         stats["previews"] += 1
             if stats["previews"]:

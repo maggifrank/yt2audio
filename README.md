@@ -88,7 +88,7 @@ systemd drop-ins from them). Durations use `s m h d w`, sizes `K M G T`.
 | `YTL_RATE_LIMIT` | `30/1h` | Job submissions per client IP per window (probes/previews get 4x) |
 | `YTL_TRUSTED_PROXIES` | `127.0.0.1` | IPs/CIDRs whose `X-Forwarded-For` is trusted |
 | `YTL_ALLOWED_ORIGINS` | (empty) | Extra origins allowed to make POST/DELETE requests |
-| `YTL_PREVIEW_TTL` | `30m` | Editor previews are deleted after this |
+| `YTL_PREVIEW_TTL` | `30m` | Editor previews, and unused WAV copies made for the editor, are deleted after this |
 | `YTL_JOB_TIMEOUT` | `3h` | Running jobs without progress for this long are marked failed |
 | `YTL_YT2AUDIO` / `YTL_AUDIOCROP` / `YTL_YTDLP` | `/usr/local/bin/...` | Tool paths |
 
@@ -115,6 +115,12 @@ systemd drop-ins from them). Durations use `s m h d w`, sizes `K M G T`.
   normalize (+ target LUFS under *Advanced*), fades, a server-rendered 15-second
   *Preview*, and *Save as new song*, which keeps the original and creates
   "<title> (edit)" in the same format with the original's expiry.
+- **Exact cuts**: the editor draws and plays an uncompressed WAV copy of the song that the
+  server makes when the editor opens (about 10 MB per minute, kept in `.previews/` until it
+  has been unused for `YTL_PREVIEW_TTL`). Browsers can't seek precisely in compressed audio:
+  in a VBR MP3 Chrome was up to 0.5 s off, so the saved cut wasn't what you had heard. For
+  the tightest result save as WAV or FLAC; some players add a few hundredths of a second of
+  silence around MP3 and AAC files.
 - **Save as another format**: the editor's *Save as* menu keeps the original's format by
   default, or saves the edit as WAV, FLAC, MP3, M4A, Opus or Ogg Vorbis (for example a WAV
   of a song you downloaded as mp3 by mistake; it can't restore quality mp3 already lost).
@@ -162,6 +168,7 @@ audiocrop [options] <input> <output>
 TIME is `75.5`, `1:15.5` or `0:01:15.5`. Filter order: trim → normalize → gain → fades →
 limiter (always on, -1 dBFS ceiling). Output format follows the output extension
 (`mp3 m4a aac opus ogg wav flac m4r`); ALAC input written to `.m4a` stays ALAC.
+Cuts are sample-accurate (the limiter's 5 ms delay is compensated with ffmpeg 5.1 or newer).
 `.m4r` writes an iPhone ringtone (AAC in an MP4 container) and refuses clips over 40 seconds.
 Exit codes: 0 ok, 1 usage error, 2 invalid input, 3 ffmpeg failed; 130/143 when
 interrupted.
