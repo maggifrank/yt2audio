@@ -194,7 +194,7 @@ function validate() {
 
 function buildBody() {
   const c = readControls();
-  const atEnd = selEnd >= duration - EPS;
+  const atEnd = selEnd >= duration - 0.0005;
   return {
     start: Math.round(selStart * 1000) / 1000,
     end: atEnd ? null : Math.round(selEnd * 1000) / 1000,
@@ -265,7 +265,19 @@ function cssVar(name, fallback) {
 }
 
 async function setupWaveform() {
-  let WaveSurfer, RegionsPlugin;
+  // The waveform and playback use an uncompressed copy made by the server, not the song
+  // file: browsers can be half a second off when they seek in an MP3, so what you hear
+  // would not be what gets saved.
+  const base = "/api/songs/" + encodeURIComponent(songId);
+  setMsg($("wave-msg"), "Preparing the song for editing…", "info");
+  let WaveSurfer, RegionsPlugin, wave;
+  try {
+    wave = await api("GET", base + "/waveform");
+  } catch (e) {
+    setMsg($("wave-msg"), e.message + " You can still type exact start/end times below.", "error");
+    $("waveform").classList.add("hidden");
+    return;
+  }
   try {
     [{ default: WaveSurfer }, { default: RegionsPlugin }] = await Promise.all([import(WS_URL), import(REGIONS_URL)]);
   } catch (e) {
@@ -278,7 +290,9 @@ async function setupWaveform() {
   const accent = cssVar("--accent", "#2f6fdb");
   ws = WaveSurfer.create({
     container: "#waveform",
-    url: song.file_url,
+    url: base + "/editor.wav",
+    peaks: [wave.peaks],
+    duration: wave.duration,
     height: 128,
     waveColor: cssVar("--muted", "#888"),
     progressColor: accent,
@@ -289,13 +303,13 @@ async function setupWaveform() {
   });
 
   ws.on("error", (err) => {
-    setMsg($("wave-msg"), "Could not decode the audio in this browser (" + String(err && err.message || err) + "). You can still type exact times.", "error");
+    setMsg($("wave-msg"), "Could not play the audio in this browser (" + String(err && err.message || err) + "). You can still type exact times.", "error");
   });
 
   ws.on("decode", () => {
-    const d = ws.getDuration();
+    const d = wave.duration;
     if (d && isFinite(d)) {
-      // If the decoded duration differs, trust it; keep the current selection clamped.
+      // The metadata duration can be slightly off; the decoded one is exact.
       const wasWhole = selEnd >= duration - EPS;
       duration = d;
       $("song-duration").textContent = fmtDuration(duration);

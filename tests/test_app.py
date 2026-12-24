@@ -1,7 +1,9 @@
 """End-to-end tests with a fake yt-dlp (no network): the real yt2audio/audiocrop scripts and ffmpeg run."""
 
+import array
 import io
 import os
+import subprocess
 import time
 import zipfile
 from pathlib import Path
@@ -326,3 +328,66 @@ def test_edit_can_change_format(client):
         assert r.status_code == 200 and f".{ext}" in r.headers["content-disposition"]
     wav = next(s for s in c.get("/api/songs").json()["songs"] if s["ext"] == "wav")
     assert c.get(wav["download_url"]).content[:4] == b"RIFF"
+
+
+def _pcm(path, *args) -> array.array:
+    """Decoded mono 44.1 kHz samples."""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), *args, "-ac", "1", "-ar", "44100",
+                          "-f", "s16le", "-"], check=True, stdout=subprocess.PIPE).stdout
+    return array.array("h", out)
+
+
+@pytest.mark.parametrize("fmt", ["mp3", "m4a", "opus", "vorbis"])
+def test_saved_cut_matches_the_editor_audio(client, fmt):
+    """The cut starts on the sample that the editor's audio has at the selected time."""
+    c = client
+    job = wait_job(c, c.post("/api/jobs", json={"url": "https://youtu.be/AAAAAAAAAAA", "format": fmt},
+                             headers=ORIGIN).json()["id"])
+    song = c.get(f"/api/songs/{job['tracks'][0]['song_id']}").json()
+    lib = Path(c.cfg.library_dir)
+    # replace the test tone by quiet noise, which looks different at every position
+    path = next(lib.glob(f"AAAAAAAAAAA.{song['ext']}"))
+    codec = {"mp3": ["libmp3lame", "-q:a", "0"], "m4a": ["aac"], "opus": ["libopus"], "vorbis": ["libvorbis"]}[fmt]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=3:a=0.2:c=brown:seed=7:r=48000",
+                    "-c:a", *codec, str(path)], check=True)
+
+    info = c.get(f"/api/songs/{song['id']}/waveform").json()
+    assert abs(info["duration"] - 3) < 0.05 and abs(len(info["peaks"]) - 300) <= 5
+    assert 0 < max(info["peaks"]) <= 1
+    wav = c.get(f"/api/songs/{song['id']}/editor.wav")
+    assert wav.status_code == 200 and wav.content[:4] == b"RIFF"
+    part = c.get(f"/api/songs/{song['id']}/editor.wav", headers={"Range": "bytes=1000-1999"})
+    assert part.status_code == 206 and part.content == wav.content[1000:2000]
+    assert part.headers["etag"] == wav.headers["etag"]
+    editor = c.cfg.preview_dir / f"editor-{song['id']}.wav"
+
+    ej = wait_job(c, c.post(f"/api/songs/{song['id']}/edit", json={"start": 1.234, "end": 1.434, "output": "wav"},
+                            headers=ORIGIN).json()["id"])
+    new = c.get(f"/api/songs/{ej['result_song_id']}").json()
+    assert abs(new["duration"] - 0.2) < 0.0005
+    cut = _pcm(lib / "AAAAAAAAAAA-edit-1.wav")[1000:3000]
+    ref = _pcm(editor)
+
+    def diff(at):
+        return sum(abs(a - b) for a, b in zip(cut, ref[at:at + len(cut)]))
+    want = round(1.234 * 44100) + 1000
+    best = min(range(want - 500, want + 500), key=diff)
+    assert abs(best - want) <= 44, f"cut is {(best - want) / 44.1:.1f} ms off"  # 1 ms
+
+
+def test_editor_audio_is_cleaned_up_and_rendered_again(client):
+    c = client
+    job = wait_job(c, c.post("/api/jobs", json={"url": "https://youtu.be/AAAAAAAAAAA", "format": "mp3"},
+                             headers=ORIGIN).json()["id"])
+    sid = job["tracks"][0]["song_id"]
+    os.utime(Path(c.cfg.library_dir) / "AAAAAAAAAAA.mp3", (1_000_000, 1_000_000))
+    first = c.get(f"/api/songs/{sid}/editor.wav")
+    editor = c.cfg.preview_dir / f"editor-{sid}.wav"
+    cleanup.run(c.cfg)
+    assert editor.is_file()  # just used, although the song itself is old
+    os.utime(editor, (1_000_000, 1_000_000))
+    cleanup.run(c.cfg)
+    assert not editor.exists()
+    again = c.get(f"/api/songs/{sid}/editor.wav")
+    assert again.content == first.content and again.headers["etag"] == first.headers["etag"]
+    assert c.get("/api/songs/9999/waveform").status_code == 404

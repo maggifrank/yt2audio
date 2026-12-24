@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import config as C
-from . import db, library, ytdl
+from . import db, editaudio, library, ytdl
 from .security import RateLimiter, client_ip, origin_ok
 from .util import BadURL, check_url, safe_filename, unique_names
 from .worker import Worker
@@ -311,6 +311,27 @@ def create_app(cfg: C.Config | None = None, start_worker: bool = True) -> FastAP
                                  headers={"Content-Disposition": f'attachment; filename="music-{stamp}.zip"'})
 
     # ---- editor ----
+    def editor_files(song_id: int):
+        path = library.song_path(cfg, song_or_404(song_id))
+        if not path.is_file():
+            raise HTTPException(404, "The file for this song is missing.")
+        try:
+            return editaudio.get(cfg, song_id, path)
+        except (editaudio.RenderError, OSError) as e:
+            log.warning("could not prepare song %d for the editor: %s", song_id, e)
+            raise HTTPException(500, "Could not prepare this song for the editor.")
+
+    @app.get("/api/songs/{song_id}/waveform")
+    def waveform(song_id: int):
+        """{"duration", "peaks"} of the editor's WAV copy of the song."""
+        return FileResponse(editor_files(song_id)[1], media_type="application/json",
+                            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/songs/{song_id}/editor.wav")
+    def editor_wav(song_id: int):
+        return FileResponse(editor_files(song_id)[0], media_type="audio/wav",
+                            headers={"Cache-Control": "no-cache"})
+
     def check_edit(body: EditBody, song) -> dict:
         def rng(name, v, lo, hi):
             if not (lo <= v <= hi):
